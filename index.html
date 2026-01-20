@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="ko">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Melodic Motion - White Flash</title>
+    <!-- Libraries -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.js"></script>
+    <script src="https://unpkg.com/ml5@0.12.2/dist/ml5.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            background: #020205;
+            overflow: hidden;
+            font-family: 'Pretendard', sans-serif;
+        }
+
+        canvas {
+            display: block;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 1;
+        }
+
+        .ui-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 10;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 30px;
+        }
+
+        .start-screen {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: #000;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 100;
+            color: white;
+            transition: opacity 1s ease-out;
+        }
+
+        .scanlines {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            background: linear-gradient(to bottom, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0) 50%, rgba(0, 0, 0, 0.06) 50%, rgba(0, 0, 0, 0.06));
+            background-size: 100% 3px;
+            pointer-events: none;
+            z-index: 5;
+            opacity: 0.1;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="scanlines"></div>
+
+    <!-- Start Screen -->
+    <div id="loading" class="start-screen">
+        <div
+            class="text-center p-12 bg-white/5 backdrop-blur-3xl rounded-[40px] border border-white/5 max-w-2xl shadow-2xl">
+            <h1
+                class="text-7xl font-black mb-2 tracking-tighter text-transparent bg-clip-text bg-gradient-to-br from-indigo-300 via-purple-300 to-pink-300">
+                AURORA MIST</h1>
+            <p id="status" class="text-gray-500 mb-10 font-mono text-xs tracking-[0.5em]">SYSTEM CALIBRATING...</p>
+
+            <div
+                class="grid grid-cols-2 gap-4 text-[11px] text-left text-gray-400 mb-10 uppercase tracking-widest font-mono">
+                <div class="p-4 bg-indigo-900/20 rounded border border-indigo-500/10 text-indigo-200">● 왼손: 멜로디
+                    (Violet/Pink)</div>
+                <div class="p-4 bg-teal-900/20 rounded border border-teal-500/10 text-teal-200">● 오른손: 마림바 (Teal/Lime)
+                </div>
+                <div class="p-4 bg-gray-800/50 rounded border border-gray-600/30 text-white">● 충돌: 화이트 플래시 (Impact)
+                </div>
+                <div class="p-4 bg-white/10 rounded border border-white/10">● 제스처: 손 털기 (잉크 확산)</div>
+            </div>
+
+            <button id="start-btn"
+                class="hidden w-full py-5 bg-white text-black rounded-xl font-bold hover:bg-gray-200 transition-all duration-300 tracking-widest">
+                START IMMERSION
+            </button>
+        </div>
+    </div>
+
+    <!-- HUD Overlay -->
+    <div class="ui-overlay">
+        <div class="flex justify-between items-start">
+            <div class="bg-black/20 p-4 rounded-xl backdrop-blur-sm">
+                <div class="text-[9px] text-gray-500 font-bold tracking-[0.3em] mb-2 uppercase">Audio Visual Engine
+                </div>
+                <div id="motion-status" class="text-white/80 text-xs font-mono animate-pulse">WAITING...</div>
+            </div>
+            <div class="text-right">
+                <div class="text-[9px] text-gray-500 font-bold tracking-[0.3em] mb-1">PARTICLE MODE</div>
+                <div id="mode-display" class="text-white/90 text-xl font-thin tracking-tighter">NEBULA</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- Global Variables ---
+        let video, poseNet, poses = [];
+        let started = false;
+        let modelLoaded = false;
+
+        // Audio Engines
+        let stringSynth, marimbaSynth, droneBass, kickDrum;
+        let reverb, filter, delay;
+
+        // Logic & Physics
+        let prevPos = { lw: { x: 0, y: 0 }, rw: { x: 0, y: 0 } };
+        let handVel = { lw: 0, rw: 0 };
+        let activeCollisions = {};
+
+        // Scales
+        const MELODY_SCALE = ["Eb4", "F4", "G4", "Bb4", "C5", "Eb5", "F5"];
+        const MARIMBA_SCALE = ["Eb3", "F3", "G3", "Bb3", "C4", "Eb4"];
+        const DRONE_NOTES = ["Eb2", "Bb1", "C2", "Ab1"];
+
+        // Particles
+        let particles = [];
+        const NUM_PARTICLES = 3800;
+        let flowField;
+        let cols, rows;
+        let scl = 35;
+        let zOff = 0;
+
+        // Visual State
+        let burstPoints = [];
+        let globalFlashIntensity = 0; // 화이트 플래시 강도
+
+        // [몽환적 팔레트]
+        // 특정 제스처 시 이 색상들이 은은하게 사용됨
+        const DREAM_COLORS = ['#F472B6', '#818CF8', '#34D399', '#22D3EE', '#A78BFA'];
+
+        function setup() {
+            createCanvas(windowWidth, windowHeight, WEBGL);
+
+            video = createCapture(VIDEO, () => {
+                poseNet = ml5.poseNet(video, onModelReady);
+                poseNet.on('pose', results => { if (results) poses = results; });
+            });
+            video.size(640, 480);
+            video.hide();
+
+            setupAudio();
+
+            // Init Particles
+            cols = floor(width / scl);
+            rows = floor(height / scl);
+            flowField = new Array(cols * rows);
+            for (let i = 0; i < NUM_PARTICLES; i++) particles.push(new Particle());
+
+            document.getElementById('start-btn').onclick = async () => {
+                await Tone.start();
+                started = true;
+                startDrone();
+                document.getElementById('loading').style.opacity = '0';
+                setTimeout(() => document.getElementById('loading').style.display = 'none', 1000);
+            };
+        }
+
+        function setupAudio() {
+            reverb = new Tone.Reverb({ decay: 8, wet: 0.5 }).toDestination();
+            filter = new Tone.Filter(1500, "lowpass").connect(reverb);
+            delay = new Tone.FeedbackDelay("8n.", 0.3).connect(reverb);
+
+            stringSynth = new Tone.PolySynth(Tone.FMSynth, {
+                harmonicity: 3,
+                modulationIndex: 5,
+                oscillator: { type: "sine" },
+                envelope: { attack: 0.05, decay: 0.3, sustain: 0.4, release: 1.5 }
+            }).connect(delay);
+            stringSynth.volume.value = -4;
+
+            marimbaSynth = new Tone.PolySynth(Tone.Synth, {
+                oscillator: { type: "sine" },
+                envelope: { attack: 0.01, decay: 0.2, sustain: 0, release: 0.2 }
+            }).connect(reverb);
+            marimbaSynth.volume.value = -2;
+
+            droneBass = new Tone.PolySynth(Tone.FMSynth, {
+                harmonicity: 0.5,
+                modulationIndex: 2,
+                oscillator: { type: "sine" },
+                envelope: { attack: 4, decay: 2, sustain: 1, release: 4 }
+            }).connect(new Tone.Filter(400, "lowpass").toDestination());
+            droneBass.volume.value = -10;
+
+            kickDrum = new Tone.MembraneSynth({
+                pitchDecay: 0.05,
+                octaves: 6,
+                envelope: { attack: 0.001, decay: 0.5, sustain: 0, release: 0.5 }
+            }).toDestination();
+            kickDrum.volume.value = 2;
+        }
+
+        function startDrone() {
+            let noteIdx = 0;
+            setInterval(() => {
+                let note = DRONE_NOTES[noteIdx % DRONE_NOTES.length];
+                droneBass.triggerAttackRelease(note, "8n");
+                droneBass.releaseAll();
+                droneBass.triggerAttack(note);
+                noteIdx++;
+            }, 8000);
+            droneBass.triggerAttack(DRONE_NOTES[0]);
+        }
+
+        function onModelReady() {
+            modelLoaded = true;
+            document.getElementById('status').innerText = "SYSTEM READY // AURORA MODE";
+            document.getElementById('start-btn').classList.remove('hidden');
+        }
+
+        function draw() {
+            background(5, 7, 12);
+
+            if (!started || !modelLoaded) return;
+
+            translate(-width / 2, -height / 2, 0);
+
+            // --- Logic ---
+            let activePose = null;
+            if (poses.length > 0) {
+                activePose = poses[0].pose;
+                processLogic(activePose);
+                checkShakeAndBurst(activePose);
+            }
+
+            // --- Flow Field ---
+            let yoff = 0;
+            for (let y = 0; y < rows; y++) {
+                let xoff = 0;
+                for (let x = 0; x < cols; x++) {
+                    let index = x + y * cols;
+                    let angle = noise(xoff, yoff, zOff) * TWO_PI * 4;
+                    let v = p5.Vector.fromAngle(angle);
+                    v.setMag(0.3);
+                    flowField[index] = v;
+                    xoff += 0.1;
+                }
+                yoff += 0.1;
+            }
+            zOff += 0.005;
+
+            // 플래시 효과 서서히 감소 (속도 조절 가능)
+            globalFlashIntensity = lerp(globalFlashIntensity, 0, 0.08);
+
+            // --- Rendering ---
+            let attractors = [];
+            for (let i = burstPoints.length - 1; i >= 0; i--) {
+                burstPoints[i].life -= 2;
+                if (burstPoints[i].life <= 0) burstPoints.splice(i, 1);
+            }
+
+            // [색상 계산 로직]
+            let timeColor = frameCount * 0.02;
+
+            if (activePose) {
+                let lw = scalePose(activePose.leftWrist);
+                let rw = scalePose(activePose.rightWrist);
+
+                // 왼손: 보라 ~ 분홍 사이
+                let lColor = lerpColor(color('#818CF8'), color('#F472B6'), map(sin(timeColor), -1, 1, 0, 1));
+                // 오른손: 청록 ~ 라임 사이
+                let rColor = lerpColor(color('#2DD4BF'), color('#A3E635'), map(cos(timeColor), -1, 1, 0, 1));
+
+                if (activePose.leftWrist.confidence > 0.2) attractors.push({ pos: lw, col: lColor });
+                if (activePose.rightWrist.confidence > 0.2) attractors.push({ pos: rw, col: rColor });
+            }
+
+            particles.forEach(p => {
+                p.follow(flowField);
+                p.interact(attractors);
+                p.reactToBurst(burstPoints);
+                p.update();
+                p.edges();
+                p.show();
+            });
+
+            if (activePose) drawGhostSkeleton(activePose);
+        }
+
+        function scalePose(point) {
+            let x = map(point.x, 0, 640, width, 0);
+            let y = map(point.y, 0, 480, 0, height);
+            return createVector(x, y);
+        }
+
+        function processLogic(pose) {
+            const lw = scalePose(pose.leftWrist);
+            const rw = scalePose(pose.rightWrist);
+            const moveThresh = 6;
+
+            // Left Hand (Melody)
+            let dL = dist(lw.x, lw.y, prevPos.lw.x, prevPos.lw.y);
+            handVel.lw = dL;
+
+            if (dL > moveThresh && pose.leftWrist.confidence > 0.5) {
+                if (frameCount % 8 === 0) {
+                    let note = MELODY_SCALE[floor(map(lw.y, height, 0, 0, MELODY_SCALE.length)) % MELODY_SCALE.length];
+                    let vel = constrain(map(dL, 0, 50, 0.5, 1), 0.5, 1);
+                    stringSynth.triggerAttackRelease(note, "8n", undefined, vel);
+                    document.getElementById('motion-status').innerText = `MELODY: ${note}`;
+                    document.getElementById('motion-status').style.color = '#A78BFA'; // Violet
+                }
+            }
+
+            // Right Hand (Marimba)
+            let dR = dist(rw.x, rw.y, prevPos.rw.x, prevPos.rw.y);
+            handVel.rw = dR;
+
+            if (dR > moveThresh && pose.rightWrist.confidence > 0.5) {
+                if (frameCount % 6 === 0) {
+                    let note = MARIMBA_SCALE[floor(map(rw.y, height, 0, 0, MARIMBA_SCALE.length)) % MARIMBA_SCALE.length];
+                    let vel = constrain(map(dR, 0, 60, 0.3, 1), 0.2, 1);
+                    marimbaSynth.triggerAttackRelease(note, "16n", undefined, vel);
+                    document.getElementById('motion-status').innerText = `MARIMBA: ${note}`;
+                    document.getElementById('motion-status').style.color = '#34D399'; // Green
+                }
+            }
+
+            // Impact (WHITE FLASH)
+            checkCollision(lw, rw, 'hands', () => {
+                kickDrum.triggerAttackRelease("C1", "8n");
+                burstPoints.push({ pos: createVector((lw.x + rw.x) / 2, (lw.y + rw.y) / 2), strength: 20, life: 20, isFlash: true });
+
+                globalFlashIntensity = 1.0; // 플래시 강도 최대
+                document.getElementById('motion-status').innerText = "*** WHITE FLASH ***";
+                document.getElementById('motion-status').style.color = '#FFFFFF';
+            });
+
+            prevPos.lw = { x: lw.x, y: lw.y };
+            prevPos.rw = { x: rw.x, y: rw.y };
+        }
+
+        function checkShakeAndBurst(pose) {
+            const lw = scalePose(pose.leftWrist);
+            const rw = scalePose(pose.rightWrist);
+            const shakeThreshold = 45;
+
+            // 털어낼 때: 랜덤한 몽환적 색상으로 폭발
+            if (handVel.lw > shakeThreshold && pose.leftWrist.confidence > 0.5) {
+                let randomCol = color(random(DREAM_COLORS));
+                burstPoints.push({ pos: lw, strength: 35, life: 15, col: randomCol });
+                document.getElementById('motion-status').innerText = "LEFT SHAKE!";
+            }
+
+            if (handVel.rw > shakeThreshold && pose.rightWrist.confidence > 0.5) {
+                let randomCol = color(random(DREAM_COLORS));
+                burstPoints.push({ pos: rw, strength: 35, life: 15, col: randomCol });
+                document.getElementById('motion-status').innerText = "RIGHT SHAKE!";
+            }
+        }
+
+        function checkCollision(p1, p2, id, callback) {
+            let d = dist(p1.x, p1.y, p2.x, p2.y);
+            if (d < 120) {
+                if (!activeCollisions[id]) {
+                    callback();
+                    activeCollisions[id] = true;
+                }
+            } else {
+                activeCollisions[id] = false;
+            }
+        }
+
+        function drawGhostSkeleton(pose) {
+            const skeletonPairs = [
+                ['leftShoulder', 'rightShoulder'], ['leftShoulder', 'leftElbow'],
+                ['leftElbow', 'leftWrist'], ['rightShoulder', 'rightElbow'],
+                ['rightElbow', 'rightWrist']
+            ];
+            strokeWeight(1);
+            skeletonPairs.forEach(pair => {
+                let a = pose[pair[0]];
+                let b = pose[pair[1]];
+                if (a.confidence > 0.2 && b.confidence > 0.2) {
+                    let p1 = scalePose(a);
+                    let p2 = scalePose(b);
+                    beginShape(LINES);
+                    stroke(255, 15);
+                    vertex(p1.x, p1.y, 0);
+                    vertex(p2.x, p2.y, 0);
+                    endShape();
+                }
+            });
+        }
+
+        // --- Particle Class ---
+        class Particle {
+            constructor() {
+                this.pos = createVector(random(width), random(height), random(-200, 200));
+                this.vel = p5.Vector.random2D();
+                this.vel.mult(random(2, 4));
+                this.acc = createVector(0, 0, 0);
+                this.maxSpeed = random(2.5, 5);
+
+                // [기본] 차분한 어두운 톤 (Deep Navy/Gray)
+                this.baseColor = color(45, 55, 75);
+                this.col = this.baseColor;
+
+                this.size = random(2, 4.5);
+                this.prevPos = this.pos.copy();
+            }
+
+            follow(vectors) {
+                let x = floor(this.pos.x / scl);
+                let y = floor(this.pos.y / scl);
+                let index = x + y * cols;
+                let force = vectors[index];
+                if (force) {
+                    let steerForce = force.copy();
+                    steerForce.mult(0.3);
+                    this.applyForce(steerForce);
+                }
+            }
+
+            interact(attractors) {
+                attractors.forEach(attr => {
+                    let d = dist(this.pos.x, this.pos.y, attr.pos.x, attr.pos.y);
+
+                    if (d < 250) {
+                        let force = p5.Vector.sub(attr.pos, this.pos);
+                        if (d < 60) {
+                            force.mult(-0.15);
+                        } else {
+                            force.mult(0.01);
+                        }
+                        this.applyForce(force);
+
+                        // [은은한 색상 주입]
+                        if (globalFlashIntensity < 0.1) {
+                            this.col = lerpColor(this.col, attr.col, 0.08);
+                        }
+                    }
+                });
+            }
+
+            reactToBurst(bursts) {
+                bursts.forEach(burst => {
+                    let d = dist(this.pos.x, this.pos.y, burst.pos.x, burst.pos.y);
+                    if (d < 300) {
+                        let force = p5.Vector.sub(this.pos, burst.pos);
+                        force.normalize();
+                        let strength = map(d, 0, 300, burst.strength, 0);
+                        force.mult(strength);
+                        this.applyForce(force);
+
+                        // [잉크 확산 효과]
+                        if (burst.col) {
+                            this.col = lerpColor(this.col, burst.col, 0.6);
+                        }
+                    }
+                });
+            }
+
+            applyForce(force) {
+                this.acc.add(force);
+            }
+
+            update() {
+                let jitter = p5.Vector.random3D();
+                jitter.mult(0.2);
+                this.acc.add(jitter);
+
+                this.vel.add(this.acc);
+                this.vel.limit(this.maxSpeed);
+                this.prevPos = this.pos.copy();
+                this.pos.add(this.vel);
+                this.acc.mult(0);
+
+                // [색상 복귀 로직]
+                // 1. 기본 색상 복귀
+                this.col = lerpColor(this.col, this.baseColor, 0.015);
+
+                // 2. [WHITE FLASH] 전역 흰색 섬광 효과
+                if (globalFlashIntensity > 0.01) {
+                    let whiteColor = color(255, 255, 255, 255);
+                    // 강도를 높여 확실하게 하얗게 만듦 (0.3 -> 0.6)
+                    this.col = lerpColor(this.col, whiteColor, globalFlashIntensity * 0.6);
+                }
+            }
+
+            show() {
+                let r = red(this.col);
+                let g = green(this.col);
+                let b = blue(this.col);
+
+                stroke(r, g, b, 130);
+                strokeWeight(this.size);
+
+                if (dist(this.prevPos.x, this.prevPos.y, this.pos.x, this.pos.y) < 100) {
+                    line(this.prevPos.x, this.prevPos.y, this.prevPos.z, this.pos.x, this.pos.y, this.pos.z);
+                }
+            }
+
+            edges() {
+                let wrapped = false;
+
+                if (this.pos.x > width) { this.pos.x = 0; this.pos.y = random(height); wrapped = true; }
+                if (this.pos.x < 0) { this.pos.x = width; this.pos.y = random(height); wrapped = true; }
+                if (this.pos.y > height) { this.pos.y = 0; this.pos.x = random(width); wrapped = true; }
+                if (this.pos.y < 0) { this.pos.y = height; this.pos.x = random(width); wrapped = true; }
+
+                if (this.pos.z > 300) { this.pos.z = -300; wrapped = true; }
+                if (this.pos.z < -300) { this.pos.z = 300; wrapped = true; }
+
+                if (wrapped) {
+                    this.prevPos = this.pos.copy();
+                }
+            }
+        }
+
+        function windowResized() {
+            resizeCanvas(windowWidth, windowHeight);
+            cols = floor(width / scl);
+            rows = floor(height / scl);
+            flowField = new Array(cols * rows);
+        }
+    </script>
+</body>
+
+</html>
